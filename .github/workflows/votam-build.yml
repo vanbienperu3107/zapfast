@@ -122,6 +122,11 @@ jobs:
     env:
       VERSION: ${{ needs.meta.outputs.version }}
       TAG: ${{ needs.meta.outputs.tag }}
+      # On the Intel image the native x86_64 build found Homebrew's libwebp
+      # headers and asked for `-lwebp` with no search path ("library 'webp'
+      # not found"); a shipped app must not need Homebrew anyway. Build the
+      # bundled libwebp, as the cross-compiled arm64 half already does.
+      LIBWEBP_SYS_STATIC: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
