@@ -108,6 +108,53 @@ fn copy_archive_key_in(
     Ok(())
 }
 
+/// Votam: gives an archive copied by hand from `old_archive` the keyring key
+/// it was encrypted with, but only while its own folder has no key: a key
+/// already there belongs to the archive in that folder and is never replaced.
+/// Returns whether a key was copied.
+pub fn adopt_copied_archive_key(old_archive: &Path, new_archive: &Path) -> Result<bool> {
+    adopt_copied_archive_key_in(old_archive, new_archive, &*platform_store()?)
+}
+
+fn adopt_copied_archive_key_in(
+    old_archive: &Path,
+    new_archive: &Path,
+    store: &dyn CredentialStoreApi,
+) -> Result<bool> {
+    if !new_archive.try_exists()? || plaintext(new_archive)? {
+        return Ok(false);
+    }
+    let new_parent = new_archive
+        .parent()
+        .context("Archive has no parent directory")?;
+    let new_entry = store
+        .build("rocks.zapfast.ZapFast", &identity_for(new_parent)?, None)
+        .map_err(keyring_error)
+        .context("The OS keyring could not open ZapFast's archive key")?;
+    match new_entry.get_secret() {
+        Ok(_) => return Ok(false),
+        Err(keyring_core::Error::NoEntry) => {}
+        Err(error) => {
+            return Err(keyring_error(error)).context("Unlock your OS keyring and restart ZapFast");
+        }
+    }
+    ensure!(
+        old_archive.try_exists()?,
+        "{} does not exist, so its keyring key cannot be found",
+        old_archive.display()
+    );
+    copy_archive_key_in(old_archive, new_archive, store)?;
+    // copy_archive_key_in returns quietly when the old folder has no key.
+    match new_entry.get_secret() {
+        Ok(_) => Ok(true),
+        Err(keyring_core::Error::NoEntry) => anyhow::bail!(
+            "{} has no key in the OS keyring either, so this archive cannot be unlocked",
+            old_archive.display()
+        ),
+        Err(error) => Err(keyring_error(error)).context("Could not verify the copied archive key"),
+    }
+}
+
 /// Deletes the keyring entry of an archive folder that is gone for good,
 /// such as a removed account's. Never call it while the archive exists.
 pub fn forget_archive_key(identity: &str) -> Result<()> {
@@ -596,5 +643,72 @@ mod tests {
         assert_eq!(read_secret(&Connection::open(&path).unwrap()), "keep me");
         fs::remove_dir(path.with_extension("db.encrypting")).unwrap();
         assert_eq!(read_secret(&open(&path, &[9; 32]).unwrap()), "keep me");
+    }
+
+    #[test]
+    fn copied_archive_takes_its_old_key_but_never_replaces_a_present_one() {
+        // The point: a folder copied by hand opens with the key it was made
+        // with, and a key already in the new folder (Start over's, say) is
+        // never overwritten, since it guards that folder's own archive.
+        let root = directory();
+        let store = keyring_core::mock::Store::new().unwrap();
+        let entry = |dir: &Path| {
+            store
+                .build("rocks.zapfast.ZapFast", &identity_for(dir).unwrap(), None)
+                .unwrap()
+        };
+        let old_dir = root.path().join("old");
+        let new_dir = root.path().join("new");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&new_dir).unwrap();
+        let old_archive = old_dir.join("archive.db");
+        let new_archive = new_dir.join("archive.db");
+        let key = key_from_entry(&old_archive, &entry(&old_dir)).unwrap();
+        open(&old_archive, &key)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE secrets(value TEXT); INSERT INTO secrets VALUES ('keep me');",
+            )
+            .unwrap();
+        fs::copy(&old_archive, &new_archive).unwrap();
+
+        assert!(adopt_copied_archive_key_in(&old_archive, &new_archive, &*store).unwrap());
+        let copied = key_from_entry(&new_archive, &entry(&new_dir)).unwrap();
+        assert_eq!(
+            read_secret(&open(&new_archive, &copied).unwrap()),
+            "keep me"
+        );
+        // A second start finds the key there and leaves it.
+        assert!(!adopt_copied_archive_key_in(&old_archive, &new_archive, &*store).unwrap());
+
+        entry(&new_dir).set_secret(&[7; 32]).unwrap();
+        assert!(!adopt_copied_archive_key_in(&old_archive, &new_archive, &*store).unwrap());
+        assert_eq!(entry(&new_dir).get_secret().unwrap(), vec![7; 32]);
+    }
+
+    #[test]
+    fn copied_archive_without_an_old_key_fails_loud() {
+        // No silent success: the reader must learn the history cannot open.
+        let root = directory();
+        let store = keyring_core::mock::Store::new().unwrap();
+        let old_dir = root.path().join("old");
+        let new_dir = root.path().join("new");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&new_dir).unwrap();
+        let old_archive = old_dir.join("archive.db");
+        let new_archive = new_dir.join("archive.db");
+        open(&old_archive, &[3; 32])
+            .unwrap()
+            .execute_batch("CREATE TABLE secrets(value TEXT);")
+            .unwrap();
+        fs::copy(&old_archive, &new_archive).unwrap();
+        let error = adopt_copied_archive_key_in(&old_archive, &new_archive, &*store).unwrap_err();
+        assert!(
+            error.to_string().contains("no key in the OS keyring"),
+            "{error:#}"
+        );
+        let missing = root.path().join("gone").join("archive.db");
+        let error = adopt_copied_archive_key_in(&missing, &new_archive, &*store).unwrap_err();
+        assert!(error.to_string().contains("does not exist"), "{error:#}");
     }
 }

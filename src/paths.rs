@@ -25,11 +25,15 @@ impl AppDirs {
     /// `votam.conf` that cannot be used falls back to the defaults here;
     /// startup calls `discover_checked`, which refuses to start instead.
     pub fn discover() -> Self {
-        Self::discover_checked().unwrap_or_else(|_| Self::platform())
+        Self::discover_checked()
+            .map(|(dirs, _)| dirs)
+            .unwrap_or_else(|_| Self::platform())
     }
 
     /// As `discover`, but a `votam.conf` that cannot be used is an error.
-    pub fn discover_checked() -> std::io::Result<Self> {
+    /// Also returns its `migrate_from`, the state folder the data was copied
+    /// from, for `adopt_copied_keys`.
+    pub fn discover_checked() -> std::io::Result<(Self, Option<PathBuf>)> {
         let defaults = Self::platform();
         let exe_dir = std::env::current_exe()
             .ok()
@@ -39,9 +43,43 @@ impl AppDirs {
             exe_dir.as_deref(),
             &defaults.config,
         )? {
-            Some(path) => Ok(votam::load(&path)?.apply(defaults)),
-            None => Ok(defaults),
+            Some(path) => {
+                let overrides = votam::load(&path)?;
+                let migrate_from = overrides.migrate_from.clone();
+                Ok((overrides.apply(defaults), migrate_from))
+            }
+            None => Ok((defaults, None)),
         }
+    }
+
+    /// Votam: gives each account's archive copied here from `old_state` the
+    /// OS keyring key it had there, when it has none here yet. Returns how
+    /// many keys were copied.
+    pub fn adopt_copied_keys(&self, old_state: &Path) -> anyhow::Result<usize> {
+        let accounts = self.state.join("accounts");
+        let entries = match std::fs::read_dir(&accounts) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        let mut copied = 0;
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let old_archive = old_state
+                .join("accounts")
+                .join(entry.file_name())
+                .join("archive.db");
+            if crate::archive::adopt_copied_archive_key(
+                &old_archive,
+                &entry.path().join("archive.db"),
+            )? {
+                copied += 1;
+            }
+        }
+        Ok(copied)
     }
 
     fn platform() -> Self {

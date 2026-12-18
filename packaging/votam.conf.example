@@ -12,8 +12,17 @@
 # A relative path is taken from the folder holding this file; ~ is home.
 # An unknown key or a mistake stops ZapFast from starting, with the line number.
 #
-# Moving to a new folder starts with an empty archive: link the phone again.
-# The archive's key in the OS keyring belongs to the folder it was made in.
+# Moving data that is already there: quit ZapFast (tray, Quit), copy the
+# config, state and cache folders to the new place, then set migrate_from to
+# the OLD state folder (the one that holds accounts\). archive.db is encrypted
+# with a key the OS keyring files under the old folder's path; at start each
+# copied archive without a key takes the old one. Keep the old folder until
+# ZapFast has opened the copy once, and never run both copies.
+# Default state folders:
+#   Windows %LOCALAPPDATA%\paolino\zapfast\data
+#   macOS   ~/Library/Application Support/me.paolino.zapfast
+#   Linux   ~/.local/state/zapfast
+# migrate_from = C:\Users\me\AppData\Local\paolino\zapfast\data
 
 # config/, state/ (archive.db, session.db), cache/ and run/ under one folder:
 data_dir = data

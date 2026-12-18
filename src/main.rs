@@ -212,7 +212,7 @@ fn run() -> eframe::Result<()> {
     let cli = Cli::parse_from(&launch.arguments);
     // A votam.conf that cannot be used stops the start: the databases must
     // never land in another folder than the one it names.
-    let discovered = paths::AppDirs::discover_checked()
+    let (discovered, migrate_from) = paths::AppDirs::discover_checked()
         .map_err(|error| eframe::Error::AppCreation(format!("votam.conf: {error}").into()))?;
     // A control command only talks to the running copy: whatever the answer,
     // it never starts ZapFast and never stops a process itself.
@@ -334,6 +334,21 @@ fn run() -> eframe::Result<()> {
     logging
         .init()
         .map_err(|error| eframe::Error::AppCreation(error.into()))?;
+    // votam.conf migrate_from: archives copied by hand take their old
+    // keyring key before anything opens them. A key that cannot be found
+    // stops the start rather than offering to start over.
+    if !demo && let Some(old_state) = &migrate_from {
+        match dirs.adopt_copied_keys(old_state) {
+            Ok(0) => {}
+            Ok(copied) => log::info!("votam.conf migrate_from: copied {copied} archive key(s)"),
+            Err(error) => {
+                log::error!("votam.conf migrate_from: {error:#}");
+                return Err(eframe::Error::AppCreation(
+                    format!("votam.conf migrate_from: {error:#}").into(),
+                ));
+            }
+        }
+    }
     // Moving a single-account setup into its account folder needs the
     // keyring; when it cannot finish, the log says why.
     if !demo && let Err(error) = dirs.adopt_single_account() {

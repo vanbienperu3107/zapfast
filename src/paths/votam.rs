@@ -19,7 +19,13 @@
 //! config_dir  = ...
 //! cache_dir   = ...
 //! runtime_dir = ...
+//! migrate_from = C:\Users\me\AppData\Local\paolino\zapfast\data
 //! ```
+//!
+//! `migrate_from` names the state folder the data was copied from. At start
+//! each copied `archive.db` that has no key in the OS keyring yet takes the
+//! key of the same account there: the key is filed under the folder's path,
+//! so a copied archive cannot be opened without it. It moves no files.
 //!
 //! A `*_dir` key wins over `data_dir`. A relative path is taken from the
 //! folder that holds `votam.conf`; `~` is the home folder. Values may be
@@ -41,6 +47,7 @@ pub struct Overrides {
     pub state_dir: Option<PathBuf>,
     pub cache_dir: Option<PathBuf>,
     pub runtime_dir: Option<PathBuf>,
+    pub migrate_from: Option<PathBuf>,
 }
 
 impl Overrides {
@@ -148,9 +155,10 @@ pub fn parse(text: &str, base: &Path, home: Option<&Path>) -> Result<Overrides, 
             "state_dir" => &mut overrides.state_dir,
             "cache_dir" => &mut overrides.cache_dir,
             "runtime_dir" => &mut overrides.runtime_dir,
+            "migrate_from" => &mut overrides.migrate_from,
             _ => {
                 return Err(format!(
-                    "line {number}: unknown key `{key}` (known: data_dir, config_dir, state_dir, cache_dir, runtime_dir)"
+                    "line {number}: unknown key `{key}` (known: data_dir, config_dir, state_dir, cache_dir, runtime_dir, migrate_from)"
                 ));
             }
         };
@@ -217,6 +225,18 @@ mod tests {
         assert_eq!(dirs.cache, root.join("cache"));
         assert_eq!(dirs.runtime, root.join("run"));
         assert_eq!(dirs.state, db);
+    }
+
+    #[test]
+    fn migrate_from_is_read_and_moves_no_folder() {
+        // It only says where the copy came from; the folders still follow
+        // data_dir and the *_dir keys.
+        let old = abs("old-state");
+        let text = format!("migrate_from = {}\n", old.display());
+        let parsed = parse(&text, Path::new("/conf"), None).unwrap();
+        assert_eq!(parsed.migrate_from, Some(old));
+        let dirs = parsed.apply(defaults());
+        assert_eq!(dirs.state, PathBuf::from("/default/state"));
     }
 
     #[test]
