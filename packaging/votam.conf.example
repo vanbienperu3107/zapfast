@@ -1,4 +1,4 @@
-# votam.conf — where ZapFast keeps its files (Votam build).
+# votam.conf: where ZapFast keeps its files (Votam build).
 #
 # Rename to votam.conf. ZapFast looks for it, first match wins:
 #   1. the file named by the VOTAM_CONF environment variable
