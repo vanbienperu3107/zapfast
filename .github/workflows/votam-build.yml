@@ -115,7 +115,9 @@ jobs:
   macos:
     name: macOS universal (dmg, unsigned)
     needs: meta
-    runs-on: macos-latest
+    # Apple-silicon runners went unassigned for hours (capacity); the Intel
+    # image cross-compiles the arm64 half as release.yml does on arm64.
+    runs-on: macos-15-intel
     timeout-minutes: 120
     env:
       VERSION: ${{ needs.meta.outputs.version }}
