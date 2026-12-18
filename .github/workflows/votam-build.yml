@@ -171,13 +171,24 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
+  # macOS runners are sometimes not assigned at all ("not acquired by
+  # Runner", capacity). Windows still publishes then; the release text
+  # says the DMG is missing and the macOS job stays red.
   release:
     name: GitHub release
     needs: [meta, test, windows, macos]
+    if: ${{ !cancelled() && needs.test.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - id: mac
+        run: |
+          if [ "${{ needs.macos.result }}" = "success" ]; then
+            echo "note=" >> "$GITHUB_OUTPUT"
+          else
+            echo "note=- macOS DMG missing from this release: the macOS job ended ${{ needs.macos.result }}." >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
@@ -197,5 +208,6 @@ jobs:
             - Folders configurable with `votam.conf` (see `votam.conf.example` in each package).
             - Self-update is off: this build never replaces itself with an upstream release.
             - Unsigned. Windows SmartScreen: More info → Run anyway. macOS: right-click ZapFast.app → Open, or `xattr -dr com.apple.quarantine /Applications/ZapFast.app`.
+            ${{ steps.mac.outputs.note }}
           files: dist/*
           fail_on_unmatched_files: true
