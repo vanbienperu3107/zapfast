@@ -143,16 +143,10 @@ fn adopt_copied_archive_key_in(
         "{} does not exist, so its keyring key cannot be found",
         old_archive.display()
     );
+    // Fails with "...OS keyring key is missing..." when the old folder has
+    // no key for its encrypted archive, and reads the copy back otherwise.
     copy_archive_key_in(old_archive, new_archive, store)?;
-    // copy_archive_key_in returns quietly when the old folder has no key.
-    match new_entry.get_secret() {
-        Ok(_) => Ok(true),
-        Err(keyring_core::Error::NoEntry) => anyhow::bail!(
-            "{} has no key in the OS keyring either, so this archive cannot be unlocked",
-            old_archive.display()
-        ),
-        Err(error) => Err(keyring_error(error)).context("Could not verify the copied archive key"),
-    }
+    Ok(true)
 }
 
 /// Deletes the keyring entry of an archive folder that is gone for good,
@@ -686,6 +680,14 @@ mod tests {
         assert_eq!(entry(&new_dir).get_secret().unwrap(), vec![7; 32]);
     }
 
+    fn entry_exists(store: &keyring_core::mock::Store, dir: &Path) -> bool {
+        store
+            .build("rocks.zapfast.ZapFast", &identity_for(dir).unwrap(), None)
+            .unwrap()
+            .get_secret()
+            .is_ok()
+    }
+
     #[test]
     fn copied_archive_without_an_old_key_fails_loud() {
         // No silent success: the reader must learn the history cannot open.
@@ -703,10 +705,8 @@ mod tests {
             .unwrap();
         fs::copy(&old_archive, &new_archive).unwrap();
         let error = adopt_copied_archive_key_in(&old_archive, &new_archive, &*store).unwrap_err();
-        assert!(
-            error.to_string().contains("no key in the OS keyring"),
-            "{error:#}"
-        );
+        assert!(error.to_string().contains("key is missing"), "{error:#}");
+        assert!(!entry_exists(&store, &new_dir));
         let missing = root.path().join("gone").join("archive.db");
         let error = adopt_copied_archive_key_in(&missing, &new_archive, &*store).unwrap_err();
         assert!(error.to_string().contains("does not exist"), "{error:#}");
