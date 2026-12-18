@@ -9591,6 +9591,9 @@ impl Worker {
                     waker.wake();
                 });
             }
+            Command::CheckForUpdates if !crate::updates::ENABLED => {
+                log::debug!("update checks are off in this build");
+            }
             Command::CheckForUpdates => {
                 let events = self.events.clone();
                 let waker = self.waker.clone();

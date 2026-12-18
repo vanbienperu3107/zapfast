@@ -1,0 +1,201 @@
+name: Votam build
+
+# Builds the Votam fork (votam.conf paths, no self-update) the way
+# release.yml builds upstream releases, without code signing, attestation
+# or publishing to upstream's channels, and attaches the packages to a
+# GitHub release of this repository.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - docs/**
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: votam-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version-votam.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: votam.conf tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev libpipewire-0.3-dev clang libclang-dev cmake perl
+      - run: cargo fmt --all --check
+      - run: cargo test --locked --lib 'paths::'
+
+  windows:
+    name: Windows x64 (zip + msi)
+    needs: meta
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      TAG: ${{ needs.meta.outputs.tag }}
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: rustup target add x86_64-pc-windows-msvc
+      - run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Portable zip
+        shell: bash
+        run: |
+          name="zapfast-${TAG}-${TARGET}-portable"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/zapfast.exe" "dist/$name/"
+          cp README.md LICENSE THIRD-PARTY-NOTICES.md packaging/zapfast-portable.txt packaging/votam.conf.example "dist/$name/"
+          cd dist
+          7z a "$name.zip" "$name"
+          rm -rf "$name"
+      - uses: ruby/setup-ruby@7f797815d8adceb1c412e7abefdd1ab4abc47a5f # v1.335.0
+        with:
+          ruby-version: '4.0'
+      - name: Install native-packages
+        run: gem install native-packages --version 0.16.1 --no-document
+      # As release.yml, unsigned: native-packages signs only when the
+      # windows-signing environment names an Azure profile.
+      - name: Windows Installer package
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.Util.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:Path += ";$env:USERPROFILE\.dotnet\tools"
+          $payload = "dist\windows-input-$env:TARGET"
+          New-Item -ItemType Directory -Force $payload | Out-Null
+          Copy-Item "target\$env:TARGET\release\zapfast.exe", README.md, LICENSE, THIRD-PARTY-NOTICES.md, `
+            packaging\windows\zapfast-installer.txt, packaging\votam.conf.example $payload
+          native-packages build --version $env:VERSION --target windows-amd64 `
+            --defer-recipes --output "$env:RUNNER_TEMP\windows-packages"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $msi = Get-ChildItem "$env:RUNNER_TEMP\windows-packages\packages\windows-amd64\msi\*.msi"
+          if ($msi.Count -ne 1) { Write-Error "expected one MSI, found $($msi.Count)"; exit 1 }
+          Copy-Item $msi[0].FullName "dist\zapfast-$env:TAG-$env:TARGET.msi"
+          Remove-Item -Recurse $payload
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: |
+            dist/*.zip
+            dist/*.msi
+          if-no-files-found: error
+
+  macos:
+    name: macOS universal (dmg, unsigned)
+    needs: meta
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      TAG: ${{ needs.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build both architectures
+        run: |
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+      - name: Universal binary
+        run: |
+          mkdir -p universal
+          lipo -create \
+            target/aarch64-apple-darwin/release/zapfast \
+            target/x86_64-apple-darwin/release/zapfast \
+            -output universal/zapfast
+          rm -rf target
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0'
+      - name: Install native packaging
+        run: gem install native-packages --version 0.16.1 --no-document
+      - name: App bundle
+        run: |
+          mkdir -p dist/macos-input
+          bash packaging/macos/bundle.sh universal/zapfast dist/macos-input/ZapFast.app "$VERSION"
+          cp README.md LICENSE THIRD-PARTY-NOTICES.md packaging/votam.conf.example dist/macos-input/
+      # Without Apple credentials native-packages leaves the app unsigned
+      # and skips notarization; upstream's verify.sh checks a notarized
+      # release, so only the architectures are checked here.
+      - name: Package macOS app
+        run: |
+          native-packages build \
+            --version "$VERSION" --target macos-universal --defer-recipes \
+            --output "$RUNNER_TEMP/macos-packages"
+          set -- "$RUNNER_TEMP/macos-packages/packages/macos-universal/dmg/"*.dmg
+          test "$#" -eq 1
+          cp "$1" "dist/zapfast-${TAG}-macos-universal.dmg"
+      - name: Check the app inside the DMG
+        run: |
+          mount="$(mktemp -d)"
+          hdiutil attach "dist/zapfast-${TAG}-macos-universal.dmg" -readonly -nobrowse -mountpoint "$mount"
+          lipo "$mount/ZapFast.app/Contents/MacOS/zapfast" -verify_arch x86_64 arm64
+          hdiutil detach "$mount"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-universal
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: [meta, test, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          ls -la dist
+          cd dist && sha256sum * > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ZapFast ${{ needs.meta.outputs.tag }}
+          make_latest: true
+          body: |
+            Votam build of ZapFast ${{ needs.meta.outputs.version }} (upstream crmne/zapfast) at ${{ github.sha }}.
+
+            - Folders configurable with `votam.conf` (see `votam.conf.example` in each package).
+            - Self-update is off: this build never replaces itself with an upstream release.
+            - Unsigned. Windows SmartScreen: More info → Run anyway. macOS: right-click ZapFast.app → Open, or `xattr -dr com.apple.quarantine /Applications/ZapFast.app`.
+          files: dist/*
+          fail_on_unmatched_files: true

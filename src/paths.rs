@@ -9,6 +9,8 @@ use directories::ProjectDirs;
 
 use crate::model::AccountId;
 
+pub mod votam;
+
 #[derive(Clone, Debug)]
 pub struct AppDirs {
     pub config: PathBuf,
@@ -19,7 +21,30 @@ pub struct AppDirs {
 }
 
 impl AppDirs {
+    /// The platform folders, moved by `votam.conf` when one is found. A
+    /// `votam.conf` that cannot be used falls back to the defaults here;
+    /// startup calls `discover_checked`, which refuses to start instead.
     pub fn discover() -> Self {
+        Self::discover_checked().unwrap_or_else(|_| Self::platform())
+    }
+
+    /// As `discover`, but a `votam.conf` that cannot be used is an error.
+    pub fn discover_checked() -> std::io::Result<Self> {
+        let defaults = Self::platform();
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        match votam::locate(
+            std::env::var_os(votam::ENV_VAR),
+            exe_dir.as_deref(),
+            &defaults.config,
+        )? {
+            Some(path) => Ok(votam::load(&path)?.apply(defaults)),
+            None => Ok(defaults),
+        }
+    }
+
+    fn platform() -> Self {
         match Self::of("zapfast") {
             Some(dirs) => dirs,
             None => {

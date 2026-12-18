@@ -1,0 +1,25 @@
+# votam.conf — where ZapFast keeps its files (Votam build).
+#
+# Rename to votam.conf. ZapFast looks for it, first match wins:
+#   1. the file named by the VOTAM_CONF environment variable
+#   2. votam.conf next to zapfast.exe / zapfast (portable copies)
+#   3. votam.conf in the default config folder:
+#        Linux   ~/.config/zapfast/
+#        macOS   ~/Library/Application Support/me.paolino.zapfast/
+#        Windows %APPDATA%\paolino\zapfast\config\
+#
+# One `key = value` per line. Lines starting with # or ; are comments.
+# A relative path is taken from the folder holding this file; ~ is home.
+# An unknown key or a mistake stops ZapFast from starting, with the line number.
+#
+# Moving to a new folder starts with an empty archive: link the phone again.
+# The archive's key in the OS keyring belongs to the folder it was made in.
+
+# config/, state/ (archive.db, session.db), cache/ and run/ under one folder:
+data_dir = data
+
+# Or set any of them on their own (wins over data_dir):
+# state_dir   = D:\ZapFast\db
+# config_dir  = D:\ZapFast\config
+# cache_dir   = D:\ZapFast\cache
+# runtime_dir = D:\ZapFast\run

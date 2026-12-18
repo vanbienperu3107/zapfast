@@ -210,7 +210,10 @@ fn run() -> eframe::Result<()> {
     // `--update-receipt` and `--update-error` off the command line.
     let launch = fastframe_update::intercept(&zapfast::updates::CONFIG);
     let cli = Cli::parse_from(&launch.arguments);
-    let discovered = paths::AppDirs::discover();
+    // A votam.conf that cannot be used stops the start: the databases must
+    // never land in another folder than the one it names.
+    let discovered = paths::AppDirs::discover_checked()
+        .map_err(|error| eframe::Error::AppCreation(format!("votam.conf: {error}").into()))?;
     // A control command only talks to the running copy: whatever the answer,
     // it never starts ZapFast and never stops a process itself.
     if let Some(command) = &cli.command {
